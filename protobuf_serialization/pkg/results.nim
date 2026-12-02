@@ -66,10 +66,10 @@ proc readFieldInto*(
   validateOptType(typeof(value), ProtoType)
   protoType(InnerProtoType, ProtoType.RootType, Protobuf.flatType(value), ProtoType.fieldName)
   if value.isSome():
-    stream.readFieldWithBudget(value.value(), header, InnerProtoType, budget)
+    stream.readFieldInto(value.value(), header, InnerProtoType, budget)
   else:
     var val: typeof(value.get())
-    if stream.readFieldWithBudget(val, header, InnerProtoType, budget):
+    if stream.readFieldInto(val, header, InnerProtoType, budget):
       value = Opt.ok(val)
       true
     else:

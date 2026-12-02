@@ -44,14 +44,8 @@ there is no rollback. These work limits complement input-size limits: a single
 string, byte field, or packed payload may still require a large allocation.
 
 A reader owns its budget for its lifetime. To share an allowance across separate
-calls, create a `DecodeBudget` and pass it as `budget = budget` to `decode` or
-`ProtobufReader.init`:
-
-```nim
-let budget = newDecodeBudget(DecodeLimits(maxFields: Opt.some(100)))
-let first = Protobuf.decode(firstBytes, Entry, budget = budget)
-let second = Protobuf.decode(secondBytes, Entry, budget = budget)
-```
+calls, pass the same `newDecodeBudget(limits)` result as `budget = budget` to
+`decode` or `ProtobufReader.init`.
 
 ## Custom extensions
 
@@ -64,11 +58,11 @@ means unlimited decoding. For example:
 proc readFieldInto(stream: InputStream, value: var WrappedMessage,
                    header: FieldHeader, ProtoType: type ProtobufExt,
                    budget: DecodeBudget = nil): bool =
-  stream.readFieldWithBudget(value.inner, header, pbytes, budget)
+  stream.readFieldInto(value.inner, header, pbytes, budget)
 ```
 
-`readFieldWithBudget` selects the budget-aware overload and prevents fallback to
-a legacy extension when a shared budget is active. An extension can also call
+Legacy extension overloads are rejected when a shared budget is active.
+An extension can also call
 `Protobuf.decode(bytes, Message, budget = budget)`. It must not start a fresh
 budget or omit the argument. Built-in `PBOption`, `Opt`, enum, and generated
 `extensionDefaults` sequence readers forward the budget.

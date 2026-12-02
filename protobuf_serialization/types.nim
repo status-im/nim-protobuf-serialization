@@ -153,9 +153,10 @@ proc consumeRepeatedElement*(budget: DecodeBudget, itemsLeft: var int) {.raises:
 func init*(
   T: type ProtobufReader,
   stream: InputStream,
-  closeAfter: bool = true
+  closeAfter: bool = true,
+  budget: DecodeBudget = nil
 ): T {.inline.} =
-  T(stream: stream, closeAfter: closeAfter)
+  T(stream: stream, closeAfter: closeAfter, budget: budget)
 
 func init*(
   T: type ProtobufReader,
@@ -164,14 +165,6 @@ func init*(
   closeAfter: bool = true
 ): T {.inline, raises: [ProtobufValueError].} =
   T(stream: stream, closeAfter: closeAfter, budget: newDecodeBudget(limits))
-
-func init*(
-  T: type ProtobufReader,
-  stream: InputStream,
-  budget: DecodeBudget,
-  closeAfter: bool = true
-): T {.inline.} =
-  T(stream: stream, closeAfter: closeAfter, budget: budget)
 
 #This was originally called buffer, and retuned just the output.
 #That said, getting the output purges the stream, and doesn't close it.

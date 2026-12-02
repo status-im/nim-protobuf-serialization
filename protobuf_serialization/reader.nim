@@ -15,15 +15,6 @@ export inputs, serialization, codec, types
 
 proc readValueInternal[T: object](stream: InputStream, value: var T, budget: DecodeBudget = nil, silent: bool = false) {.raises: [SerializationError, IOError].}
 
-template readFieldWithBudget*(stream, value, header, ProtoType, budget: untyped): bool =
-  mixin readFieldInto
-  when compiles(stream.readFieldInto(value, header, ProtoType, budget)):
-    stream.readFieldInto(value, header, ProtoType, budget)
-  else:
-    if budget != nil:
-      raise newException(ProtobufLimitError, "Extension must support DecodeBudget")
-    stream.readFieldInto(value, header, ProtoType)
-
 proc readFieldInto*[T: not seq and not PBOption](
   stream: InputStream,
   value: var T,
@@ -39,6 +30,31 @@ proc readFieldPackedInto*[T](
   ProtoType: type ProtobufExt
 ): bool {.raises: [SerializationError, IOError].} =
   unsupportedProtoType ProtoType.FieldType, ProtoType.RootType, ProtoType.fieldName
+
+proc readFieldInto*[T](
+  stream: InputStream,
+  value: var T,
+  header: FieldHeader,
+  ProtoType: type ProtobufExt,
+  budget: DecodeBudget
+): bool {.raises: [SerializationError, IOError].} =
+  mixin readFieldInto
+  if budget != nil:
+    raise newException(ProtobufLimitError, "Extension must support DecodeBudget")
+  stream.readFieldInto(value, header, ProtoType)
+
+proc readFieldPackedInto*[T](
+  stream: InputStream,
+  value: var T,
+  header: FieldHeader,
+  ProtoType: type ProtobufExt,
+  budget: DecodeBudget,
+  itemsLeft: var int
+): bool {.raises: [SerializationError, IOError].} =
+  mixin readFieldPackedInto
+  if budget != nil or itemsLeft != -1:
+    raise newException(ProtobufLimitError, "Packed extension must support DecodeBudget and itemsLeft")
+  stream.readFieldPackedInto(value, header, ProtoType)
 
 proc readFieldInto*[T: not PBOption](
   stream: InputStream,
@@ -101,7 +117,7 @@ proc readFieldInto*[T: not byte](
   budget: DecodeBudget = nil
 ): bool {.raises: [SerializationError, IOError].} =
   var val = default(T)
-  if stream.readFieldWithBudget(val, header, ProtoType, budget):
+  if stream.readFieldInto(val, header, ProtoType, budget):
     value.add move(val)
     true
   else:
@@ -115,10 +131,10 @@ proc readFieldInto*(
   budget: DecodeBudget = nil
 ): bool {.raises: [SerializationError, IOError].} =
   if value.isSome():
-    stream.readFieldWithBudget(value.mget(), header, ProtoType, budget)
+    stream.readFieldInto(value.mget(), header, ProtoType, budget)
   else:
     var val: typeof(value.get())
-    if stream.readFieldWithBudget(val, header, ProtoType, budget):
+    if stream.readFieldInto(val, header, ProtoType, budget):
       init(value, move(val))
       true
     else:
@@ -183,33 +199,29 @@ proc readFieldPackedInto*[T: not byte](
   var itemsLeft = -1
   stream.readFieldPackedInto(value, header, ProtoType, nil, itemsLeft)
 
-template readUnpackedWithBudget(stream, value, header, ProtoType, budget, itemsLeft: untyped): bool =
-  block:
-    when ProtoType is SomeProto:
-      let matches = header.kind() == wireKind(ProtoType)
-    else:
-      let matches = true # Extensions determine their own wire representation.
-    if matches:
-      budget.consumeRepeatedElement(itemsLeft)
-    stream.readFieldWithBudget(value, header, ProtoType, budget)
-
-template readRepeatedWithBudget(stream, value, header, ProtoType, budget, itemsLeft: untyped): bool =
-  mixin supportsPacked, readFieldPackedInto
-  when supportsPacked(typeof(value), ProtoType):
+proc readRepeatedWithBudget[T](
+  stream: InputStream,
+  value: var T,
+  header: FieldHeader,
+  ProtoType: type,
+  budget: DecodeBudget,
+  itemsLeft: var int
+): bool {.raises: [SerializationError, IOError].} =
+  mixin supportsPacked, readFieldInto, readFieldPackedInto
+  when supportsPacked(T, ProtoType):
     if header.kind() == WireKind.LengthDelim:
-      when compiles(stream.readFieldPackedInto(value, header, ProtoType, budget, itemsLeft)):
-        stream.readFieldPackedInto(value, header, ProtoType, budget, itemsLeft)
-      else:
-        if budget != nil or itemsLeft != -1:
-          raise newException(ProtobufLimitError, "Packed extension must support DecodeBudget and itemsLeft")
-        stream.readFieldPackedInto(value, header, ProtoType)
-    else:
-      readUnpackedWithBudget(stream, value, header, ProtoType, budget, itemsLeft)
+      return stream.readFieldPackedInto(value, header, ProtoType, budget, itemsLeft)
+
+  when ProtoType is SomeProto:
+    let matches = header.kind() == wireKind(ProtoType)
   else:
-    readUnpackedWithBudget(stream, value, header, ProtoType, budget, itemsLeft)
+    let matches = true # Extensions determine their own wire representation.
+  if matches:
+    budget.consumeRepeatedElement(itemsLeft)
+  stream.readFieldInto(value, header, ProtoType, budget)
 
 proc readValueInternal[T: object](stream: InputStream, value: var T, budget: DecodeBudget = nil, silent: bool = false) {.raises: [SerializationError, IOError].} =
-  mixin supportsPacked, readFieldPackedInto
+  mixin supportsPacked, readFieldInto
 
   const
     hasRequired = T.isProto2() or T.isProto()
@@ -260,10 +272,10 @@ proc readValueInternal[T: object](stream: InputStream, value: var T, budget: Dec
             protoType(ProtoType, typeof(fieldVal), fTyp, fName)
             knownField = case fieldVal.field(kName)
             of kVal:
-              stream.readFieldWithBudget(fieldVal.field(fName), header, ProtoType, budget)
+              stream.readFieldInto(fieldVal.field(fName), header, ProtoType, budget)
             else:
               var val = default(fTyp)
-              if stream.readFieldWithBudget(val, header, ProtoType, budget):
+              if stream.readFieldInto(val, header, ProtoType, budget):
                 setOneof(fieldVal, kName, kVal, fName, val)
                 true
               else:
@@ -279,9 +291,9 @@ proc readValueInternal[T: object](stream: InputStream, value: var T, budget: Dec
             elif typeof(fieldVal) is ref and defined(ConformanceTest):
               if fieldVal.isNil:
                 fieldVal = new typeof(fieldVal)
-              stream.readFieldWithBudget(fieldVal[], header, ProtoType, budget)
+              stream.readFieldInto(fieldVal[], header, ProtoType, budget)
             else:
-              stream.readFieldWithBudget(fieldVal, header, ProtoType, budget)
+              stream.readFieldInto(fieldVal, header, ProtoType, budget)
 
           when hasRequired:
             if not silent and knownField: requiredSets.excl i
