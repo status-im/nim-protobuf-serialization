@@ -28,7 +28,8 @@ let batch = Protobuf.decode(encoded, Batch,
   fields count as one field; their elements have a separate allowance.
 - `maxItems` counts repeated elements across packed and unpacked occurrences in
   the same message, including values discarded by closed-enum extensions.
-  Existing sequence entries also use the allowance when merging a message.
+  Counts, including discarded values, persist across merged occurrences of a
+  nested message. Existing sequence entries also use the allowance.
   The annotation is rejected on scalar fields, oneof members, and `seq[byte]`
   (`bytes`, not a repeated field).
 - `DecodeLimits.maxFields` and `maxRepeatedElements` share their allowances across
