@@ -9,7 +9,7 @@
 
 {.push raises: [], gcsafe.}
 
-import ./[types, format, codec]
+import ./[types, format, codec, reader]
 
 export types, format, codec
 
@@ -59,10 +59,11 @@ template extensionDefaultsImpl(
       stream: InputStream,
       value: var seq[ExtType],
       header: FieldHeader,
-      ProtoType: type ProtobufExt
+      ProtoType: type ProtobufExt,
+      budget: DecodeBudget = nil
     ): bool {.raises: [SerializationError, IOError].} =
       var val = default(typeof(value[0]))
-      if stream.readFieldInto(val, header, ProtoType):
+      if stream.readFieldWithBudget(val, header, ProtoType, budget):
         value.add move(val)
         true
       else:

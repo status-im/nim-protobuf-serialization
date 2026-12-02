@@ -1,0 +1,262 @@
+import unittest2, stew/byteutils
+import ../protobuf_serialization
+import ../protobuf_serialization/pkg/results
+import ../protobuf_serialization/std/enums
+
+type
+  Message {.proto3.} = object
+    value {.fieldNumber: 1, pint.}: int32
+  Limited {.proto3, maxDecodeFields: 2.} = object
+    value {.fieldNumber: 1, pint.}: int32
+  NoFields {.proto3, maxDecodeFields: 0.} = object
+    value {.fieldNumber: 1, pint.}: int32
+  Repeated {.proto3.} = object
+    values {.fieldNumber: 1, pint, maxItems: 2.}: seq[int32]
+  NoItems {.proto3.} = object
+    values {.fieldNumber: 1, pint, maxItems: 0.}: seq[int32]
+  Bytes {.proto3.} = object
+    value {.fieldNumber: 1.}: seq[byte]
+  Batch {.proto3.} = object
+    entries {.fieldNumber: 1.}: seq[Repeated]
+  Nested {.proto3.} = object
+    entry {.fieldNumber: 1.}: Message
+  Optional {.proto2.} = object
+    entry {.fieldNumber: 1.}: PBOption[default(Message)]
+  OptionalResult {.proto2.} = object
+    entry {.fieldNumber: 1.}: Opt[Message]
+  Legacy = distinct int32
+  LegacyMessage {.proto3.} = object
+    value {.fieldNumber: 1, ext.}: Legacy
+  Custom = distinct int32
+  CustomMessage {.proto3.} = object
+    value {.fieldNumber: 1, ext.}: Custom
+  LimitedNested {.proto3.} = object
+    entry {.fieldNumber: 1.}: Repeated
+  Strings {.proto3.} = object
+    values {.fieldNumber: 1, maxItems: 1.}: seq[string]
+  TwoFields {.proto3.} = object
+    first {.fieldNumber: 1, pint.}: seq[int32]
+    second {.fieldNumber: 2, pint.}: seq[int32]
+  ChoiceKind = enum
+    unset, message
+  Choice {.proto3, oneof.} = object
+    case kind: ChoiceKind
+    of unset: discard
+    of message:
+      value {.fieldNumber: 1.}: Message
+  WithChoice {.proto3.} = object
+    choice {.oneof.}: Choice
+  Number = distinct int32
+  Numbers {.proto3.} = object
+    values {.fieldNumber: 1, ext, maxItems: 2.}: seq[Number]
+  LegacyNumbers {.proto3.} = object
+    values {.fieldNumber: 1, ext.}: seq[Legacy]
+  LimitedLegacyNumbers {.proto3.} = object
+    values {.fieldNumber: 1, ext, maxItems: 2.}: seq[Legacy]
+  Color = enum
+    red, blue
+  Colors {.proto3.} = object
+    values {.fieldNumber: 1, ext, maxItems: 2.}: seq[Color]
+
+Protobuf.extensionDefaults(Legacy, pint32, defaultSeq = true)
+Protobuf.extensionDefaults(Custom, pbytes)
+Protobuf.extensionDefaults(Number, pint32, defaultSeq = true)
+
+var legacyCalls, customCalls: int
+
+proc readFieldInto(stream: InputStream, value: var Legacy,
+                   header: FieldHeader, ProtoType: type ProtobufExt): bool =
+  inc legacyCalls
+  var v: int32
+  result = stream.readFieldInto(v, header, pint32)
+  value = Legacy(v)
+
+proc readFieldInto(stream: InputStream, value: var Custom,
+                   header: FieldHeader, ProtoType: type ProtobufExt,
+                   budget: DecodeBudget): bool =
+  inc customCalls
+  var nested: Message
+  result = stream.readFieldInto(nested, header, pbytes, budget)
+  value = Custom(nested.value)
+
+proc readFieldInto(stream: InputStream, value: var Number,
+                   header: FieldHeader, ProtoType: type ProtobufExt,
+                   budget: DecodeBudget = nil): bool =
+  var v: int32
+  result = stream.readFieldInto(v, header, pint32, budget)
+  value = Number(v)
+
+proc readFieldPackedInto(stream: InputStream, value: var seq[Number],
+                         header: FieldHeader, ProtoType: type ProtobufExt,
+                         budget: DecodeBudget, itemsLeft: var int): bool =
+  readFieldPackedIntoIt(stream, header, pint32, budget, itemsLeft):
+    value.add Number(it)
+
+proc readFieldPackedInto(stream: InputStream, value: var seq[Legacy],
+                         header: FieldHeader, ProtoType: type ProtobufExt): bool =
+  inc legacyCalls
+  readFieldPackedIntoIt(stream, header, pint32):
+    value.add Legacy(it)
+
+suite "Decode work limits":
+  test "per-message counts duplicates and unknown fields":
+    check Protobuf.decode("08010802".hexToSeqByte, Limited).value == 2
+    check Protobuf.decode("10010802".hexToSeqByte, Limited).value == 2
+    expect ProtobufLimitError:
+      discard Protobuf.decode("0801080210".hexToSeqByte, Limited)
+    check Protobuf.decode("".hexToSeqByte, NoFields).value == 0
+    expect ProtobufLimitError:
+      discard Protobuf.decode("80".hexToSeqByte, NoFields)
+
+  test "shared field limit fails before reading excess header":
+    let limits = DecodeLimits(maxFields: Opt.some(1))
+    check Protobuf.decode("0801".hexToSeqByte, Message, limits = limits).value == 1
+    expect ProtobufLimitError:
+      discard Protobuf.decode("080180".hexToSeqByte, Message, limits = limits)
+    expect ProtobufLimitError:
+      discard Protobuf.decode("10010801".hexToSeqByte, Message, limits = limits)
+    expect ProtobufLimitError:
+      discard Protobuf.decode("0801".hexToSeqByte, Message,
+        limits = DecodeLimits(maxFields: Opt.some(0)))
+
+  test "packed and unpacked occurrences share maxItems":
+    for wire in ["08010802", "0a020102", "08010a0102", "0a01010802"]:
+      check Protobuf.decode(wire.hexToSeqByte, Repeated).values == @[1'i32, 2]
+      expect ProtobufLimitError:
+        discard Protobuf.decode((wire & "0880").hexToSeqByte, Repeated)
+      expect ProtobufLimitError:
+        discard Protobuf.decode((wire & "0a0180").hexToSeqByte, Repeated)
+    expect ProtobufLimitError:
+      discard Protobuf.decode("0a03010280".hexToSeqByte, Repeated)
+    check Protobuf.decode("0a00".hexToSeqByte, NoItems).values.len == 0
+    expect ProtobufLimitError:
+      discard Protobuf.decode("0880".hexToSeqByte, NoItems)
+
+  test "bytes and mismatched wire types are not repeated elements":
+    let limits = DecodeLimits(maxRepeatedElements: Opt.some(0))
+    check Protobuf.decode("0a03010203".hexToSeqByte, Bytes, limits = limits).value.len == 3
+    check Protobuf.decode("0d00000000".hexToSeqByte, Repeated, limits = limits).values.len == 0
+
+  test "field budgets cross nested and optional messages":
+    let limits = DecodeLimits(maxFields: Opt.some(1))
+    expect ProtobufLimitError:
+      discard Protobuf.decode("0a020801".hexToSeqByte, Nested, limits = limits)
+    expect ProtobufLimitError:
+      discard Protobuf.decode("0a020801".hexToSeqByte, Optional, limits = limits)
+    expect ProtobufLimitError:
+      discard Protobuf.decode("0a020801".hexToSeqByte, OptionalResult, limits = limits)
+    check Protobuf.decode("0a020801".hexToSeqByte, OptionalResult,
+      limits = DecodeLimits(maxFields: Opt.some(2))).entry.get().value == 1
+
+  test "repeated budgets cross sibling messages and packed fields":
+    let wire = "0a030a01010a030a0102".hexToSeqByte
+    check Protobuf.decode(wire, Batch,
+      limits = DecodeLimits(maxRepeatedElements: Opt.some(4))).entries.len == 2
+    expect ProtobufLimitError:
+      discard Protobuf.decode(wire, Batch,
+        limits = DecodeLimits(maxRepeatedElements: Opt.some(3)))
+    expect ProtobufLimitError:
+      discard Protobuf.decode("0a03010280".hexToSeqByte, Repeated,
+        limits = DecodeLimits(maxRepeatedElements: Opt.some(2)))
+
+  test "budgets can be shared explicitly between decodes":
+    let budget = newDecodeBudget(DecodeLimits(maxFields: Opt.some(1)))
+    discard Protobuf.decode("0801".hexToSeqByte, Message, budget = budget)
+    expect ProtobufLimitError:
+      discard Protobuf.decode("0801".hexToSeqByte, Message, budget = budget)
+
+  test "legacy extensions remain unlimited but cannot bypass budgets":
+    legacyCalls = 0
+    discard Protobuf.decode("0801".hexToSeqByte, LegacyMessage)
+    check legacyCalls == 1
+    expect ProtobufLimitError:
+      discard Protobuf.decode("0801".hexToSeqByte, LegacyMessage,
+        limits = DecodeLimits(maxFields: Opt.some(1)))
+    check legacyCalls == 1
+
+  test "extension receives the shared budget after counting its field":
+    customCalls = 0
+    expect ProtobufLimitError:
+      discard Protobuf.decode("0a020801".hexToSeqByte, CustomMessage,
+        limits = DecodeLimits(maxFields: Opt.some(0)))
+    check customCalls == 0
+    expect ProtobufLimitError:
+      discard Protobuf.decode("0a020801".hexToSeqByte, CustomMessage,
+        limits = DecodeLimits(maxFields: Opt.some(1)))
+    check customCalls == 1
+    check int32(Protobuf.decode("0a020801".hexToSeqByte, CustomMessage,
+      limits = DecodeLimits(maxFields: Opt.some(2))).value) == 1
+
+  test "built-in enum extensions support shared budgets":
+    check Protobuf.decode("0a020001".hexToSeqByte, Colors,
+      limits = DecodeLimits(maxRepeatedElements: Opt.some(2))).values == @[red, blue]
+    expect ProtobufLimitError:
+      discard Protobuf.decode("0a03008001".hexToSeqByte, Colors,
+        limits = DecodeLimits(maxRepeatedElements: Opt.some(1)))
+
+  test "discarded enum elements still exhaust maxItems":
+    for wire in ["0a0202020a0180", "080208020880", "0a010208020a0180"]:
+      expect ProtobufLimitError:
+        discard Protobuf.decode(wire.hexToSeqByte, Colors)
+
+  test "oneof message budgets include nested fields":
+    expect ProtobufLimitError:
+      discard Protobuf.decode("0a020801".hexToSeqByte, WithChoice,
+        limits = DecodeLimits(maxFields: Opt.some(1)))
+    check Protobuf.decode("0a020801".hexToSeqByte, WithChoice,
+      limits = DecodeLimits(maxFields: Opt.some(2))).choice.value.value == 1
+
+  test "maxItems bounds merged nested messages and strings":
+    expect ProtobufLimitError:
+      discard Protobuf.decode("0a04080108020a020880".hexToSeqByte, LimitedNested)
+    expect ProtobufLimitError:
+      discard Protobuf.decode("0a01610a80".hexToSeqByte, Strings)
+
+  test "repeated budget is shared by different fields":
+    check Protobuf.decode("08011002".hexToSeqByte, TwoFields,
+      limits = DecodeLimits(maxRepeatedElements: Opt.some(2))).second == @[2'i32]
+    expect ProtobufLimitError:
+      discard Protobuf.decode("08011080".hexToSeqByte, TwoFields,
+        limits = DecodeLimits(maxRepeatedElements: Opt.some(1)))
+
+  test "limit failure leaves excess payload unread":
+    var stream = memoryInput("08010880".hexToSeqByte)
+    let reader = ProtobufReader.init(stream, closeAfter = false,
+      limits = DecodeLimits(maxRepeatedElements: Opt.some(1)))
+    var value: Repeated
+    expect ProtobufLimitError:
+      reader.readValue(value)
+    check stream.pos() == 3
+    check value.values == @[1'i32]
+    stream.close()
+
+  test "custom repeated extensions charge packed and unpacked elements":
+    for wire in ["08010a0102", "0a01010802"]:
+      let value = Protobuf.decode(wire.hexToSeqByte, Numbers,
+        limits = DecodeLimits(maxRepeatedElements: Opt.some(2)))
+      check value.values.len == 2
+      check int32(value.values[1]) == 2
+      expect ProtobufLimitError:
+        discard Protobuf.decode((wire & "0a0180").hexToSeqByte, Numbers)
+      expect ProtobufLimitError:
+        discard Protobuf.decode(wire.hexToSeqByte, Numbers,
+          limits = DecodeLimits(maxRepeatedElements: Opt.some(1)))
+
+  test "legacy packed extensions cannot bypass local or shared limits":
+    legacyCalls = 0
+    check Protobuf.decode("08010a0102".hexToSeqByte, LegacyNumbers).values.len == 2
+    check legacyCalls == 2
+    expect ProtobufLimitError:
+      discard Protobuf.decode("0a0101".hexToSeqByte, LimitedLegacyNumbers)
+    expect ProtobufLimitError:
+      discard Protobuf.decode("0a0101".hexToSeqByte, LegacyNumbers,
+        limits = DecodeLimits(maxRepeatedElements: Opt.some(2)))
+    check legacyCalls == 2
+
+  test "negative runtime limits are invalid":
+    expect ProtobufValueError:
+      discard Protobuf.decode("".hexToSeqByte, Message,
+        limits = DecodeLimits(maxFields: Opt.some(-1)))
+    expect ProtobufValueError:
+      discard Protobuf.decode("".hexToSeqByte, Message,
+        limits = DecodeLimits(maxRepeatedElements: Opt.some(-1)))

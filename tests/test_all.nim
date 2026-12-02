@@ -17,6 +17,7 @@ import ./[
   test_all_types,
   test_bool,
   test_codec,
+  test_decode_limits,
   test_empty,
   test_extension,
   test_fixed,
