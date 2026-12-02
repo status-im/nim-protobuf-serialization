@@ -227,7 +227,8 @@ func verifySerializable*[T](ty: typedesc[T]) {.compileTime.} =
         verifySerializable(elementType(FlatType))
   elif FlatType is object:
     when T.hasCustomPragmaFixed(maxDecodeFields):
-      doAssert T.getCustomPragmaFixed(maxDecodeFields) >= 0, "maxDecodeFields must be non-negative"
+      when T.getCustomPragmaFixed(maxDecodeFields) < 0:
+        {.fatal: $T & ": maxDecodeFields must be non-negative".}
     var
       inst: T
       fieldNumberSet = initHashSet[int]()
@@ -251,7 +252,8 @@ func verifySerializable*[T](ty: typedesc[T]) {.compileTime.} =
       when T.hasCustomPragmaFixed(fieldName, maxItems):
         when fieldValTyp isnot seq or fieldValTyp is seq[byte]:
           fieldError T, fieldName, "maxItems requires a repeated field (not bytes)"
-        doAssert T.getCustomPragmaFixed(fieldName, maxItems) >= 0, "maxItems must be non-negative"
+        when T.getCustomPragmaFixed(fieldName, maxItems) < 0:
+          fieldError T, fieldName, "maxItems must be non-negative"
 
       when T.isOneof(fieldName):
         when T.hasCustomPragmaFixed(fieldName, required):

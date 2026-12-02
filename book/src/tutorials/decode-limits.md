@@ -5,7 +5,7 @@ elements the decoder processes. Decoding is unlimited by default; use message
 annotations, a call-site budget, or both to bound this work.
 
 ```nim
-import protobuf_serialization
+import protobuf_serialization, results
 
 type
   Entry {.proto3, maxDecodeFields: 32.} = object
@@ -28,8 +28,10 @@ let batch = Protobuf.decode(encoded, Batch,
   fields count as one field; their elements have a separate allowance.
 - `maxItems` counts repeated elements across packed and unpacked occurrences in
   the same message, including values discarded by closed-enum extensions.
-  Counts, including discarded values, persist across merged occurrences of a
-  nested message. Existing sequence entries also use the allowance.
+  Existing sequence entries also use the allowance, including values retained
+  from earlier merged occurrences of a nested message. Discarded-element counts
+  reset for each nested message occurrence. Use `maxRepeatedElements` to bound
+  all repeated-element work across merges, including discarded packed elements.
   The annotation is rejected on scalar fields, oneof members, and `seq[byte]`
   (`bytes`, not a repeated field).
 - `DecodeLimits.maxFields` and `maxRepeatedElements` share their allowances across
@@ -43,6 +45,9 @@ reading the excess field header or decoding the excess repeated element. A
 failed read can leave a partially populated destination and consumed budget;
 there is no rollback. These work limits complement input-size limits: a single
 string, byte field, or packed payload may still require a large allocation.
+Nesting depth is not limited. Nested messages copy their payloads and use the
+call stack; deeply nested input can exhaust resources even with field limits.
+A separate nesting-depth limit remains future work.
 
 A reader owns its budget for its lifetime. To share an allowance across separate
 calls, pass the same `newDecodeBudget(limits)` result as `budget = budget` to
@@ -50,8 +55,6 @@ calls, pass the same `newDecodeBudget(limits)` result as `budget = budget` to
 `readFieldInto` call for a nested message starts independent message-local
 accounting, including calls made inside an extension; only the shared field and
 repeated-element allowances carry over.
-The decoder uses `readFieldIntoWithState` internally to preserve local accounting
-when merging built-in nested and optional fields.
 
 ## Custom extensions
 

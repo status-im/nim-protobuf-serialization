@@ -233,6 +233,16 @@ proc readFieldInto(
   true
 
 suite "Decode work limits":
+  test "omitted limits need no shared budget":
+    check newDecodeBudget(DecodeLimits()) == nil
+    let stream = memoryInput("0801".hexToSeqByte)
+    let reader = ProtobufReader.init(stream)
+    check reader.budget == nil
+    var value: Message
+    reader.readValue(value)
+    check value.value == 1
+    check reader.budget == nil
+
   test "per-message counts duplicates and unknown fields":
     check Protobuf.decode("08010802".hexToSeqByte, Limited).value == 2
     check Protobuf.decode("10010802".hexToSeqByte, Limited).value == 2
@@ -366,10 +376,25 @@ suite "Decode work limits":
       expect ProtobufLimitError:
         discard Protobuf.decode(wire.hexToSeqByte, Colors)
 
-  test "discarded enum counts survive nested message merges":
+  test "merged messages carry retained values but reset discarded counts":
     for wire in [
       "0a04080208020a020800", "0a040a0202020a030a0100", "0a0208020a030a01020a020800"
     ]:
+      let bytes = wire.hexToSeqByte
+      check Protobuf.decode(bytes, NestedColors).entry.values == @[red]
+      check Protobuf.decode(bytes, OptionalColors).entry.get().values == @[red]
+      check Protobuf.decode(bytes, OptionalResultColors).entry.get().values == @[red]
+      check Protobuf.decode(bytes, WithColorChoice).choice.value.values == @[red]
+      let limits = DecodeLimits(maxRepeatedElements: Opt.some(2))
+      expect ProtobufLimitError:
+        discard Protobuf.decode(bytes, NestedColors, limits = limits)
+      expect ProtobufLimitError:
+        discard Protobuf.decode(bytes, OptionalColors, limits = limits)
+      expect ProtobufLimitError:
+        discard Protobuf.decode(bytes, OptionalResultColors, limits = limits)
+      expect ProtobufLimitError:
+        discard Protobuf.decode(bytes, WithColorChoice, limits = limits)
+    for wire in ["0a04080008010a020800", "0a04080008010a030a0100"]:
       let bytes = wire.hexToSeqByte
       expect ProtobufLimitError:
         discard Protobuf.decode(bytes, NestedColors)
@@ -388,10 +413,10 @@ suite "Decode work limits":
 
   test "replacing a oneof message resets its local allowance":
     let value =
-      Protobuf.decode("0a040802080210000a020800".hexToSeqByte, WithColorChoice)
+      Protobuf.decode("0a040800080110000a020800".hexToSeqByte, WithColorChoice)
     check value.choice.value.values == @[red]
     expect ProtobufLimitError:
-      discard Protobuf.decode("0a040802080212000a020800".hexToSeqByte, WithColorChoice)
+      discard Protobuf.decode("0a040800080112000a020800".hexToSeqByte, WithColorChoice)
 
   test "shared budgets do not retain local state between root decodes":
     let budget = newDecodeBudget(DecodeLimits(maxFields: Opt.some(100)))
@@ -400,7 +425,7 @@ suite "Decode work limits":
         Protobuf.decode("0a0408020802".hexToSeqByte, NestedColors, budget = budget)
     expect ProtobufLimitError:
       discard Protobuf.decode(
-        "0a04080208020a020800".hexToSeqByte, NestedColors, budget = budget
+        "0a04080008010a020800".hexToSeqByte, NestedColors, budget = budget
       )
     check Protobuf.decode("0a020800".hexToSeqByte, NestedColors, budget = budget).entry.values ==
       @[red]

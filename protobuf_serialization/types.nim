@@ -2,26 +2,24 @@
 
 {.push raises: [], gcsafe.}
 
-import faststreams, results, serialization/errors
+import
+  faststreams,
+  results,
+  serialization/errors
 
-export faststreams, errors, results
+export faststreams, errors
 
 type
   ProtobufError* = object of SerializationError
     ## Error raised when a protobuf decoding/encoding operation fails.
-
   ProtobufReadError* = object of ProtobufError
     ## Error raised when reading a protobuf message fails.
-
   ProtobufEOFError* = object of ProtobufReadError
     ## Error raised when unexpected end of input is encountered.
-
   ProtobufMessageError* = object of ProtobufReadError
     ## Error raised when a message structure is invalid.
-
   ProtobufValueError* = object of ProtobufReadError
     ## Error raised when a field value is invalid.
-
   ProtobufGroupError* = object of ProtobufValueError
     ## Error raised when a group (deprecated protobuf feature) is encountered.
 
@@ -33,26 +31,22 @@ type
     maxFields*: Opt[int]
     maxRepeatedElements*: Opt[int]
 
-  DecodeMessageState* = ref object
-    ## Internal accounting for one message across wire occurrences.
-    repeatedLeft*: seq[int]
-    children*: seq[DecodeMessageState]
-
   DecodeBudget* = ref object
     ## Mutable allowance shared by nested decoders. Reuse also shares exhaustion.
     fieldsLeft: Opt[int]
     elementsLeft: Opt[int]
-    messageState*: DecodeMessageState
-    decodeDepth*: int
 
   ProtobufFlags* = enum
-    VarIntLengthPrefix ## Flags that control protobuf encoding behavior.
+    VarIntLengthPrefix
+    ## Flags that control protobuf encoding behavior.
 
-  ProtobufWriter* = object ## Writer for encoding Nim objects to protobuf format.
+  ProtobufWriter* = object
+    ## Writer for encoding Nim objects to protobuf format.
     stream*: OutputStream
     flags*: set[ProtobufFlags]
 
-  ProtobufReader* = ref object ## Reader for decoding protobuf format to Nim objects.
+  ProtobufReader* = ref object
+    ## Reader for decoding protobuf format to Nim objects.
     stream*: InputStream
     closeAfter*: bool
     budget*: DecodeBudget
@@ -83,7 +77,7 @@ template maxDecodeFields*(limit: int) {.pragma.}
   ## Maximum wire fields per message, including unknown and duplicate fields.
 
 template maxItems*(limit: int) {.pragma.}
-  ## Maximum repeated wire elements across packed and unpacked occurrences.
+  ## Maximum repeated elements per message occurrence, including existing entries.
 
 # Message and Field annotations
 template implicit*() {.pragma.}
@@ -121,12 +115,14 @@ template oneof*() {.pragma.}
   ## Pragma to mark a field as a oneof (union type). Only one field in the oneof can be set at a time.
 
 func init*(
-    T: type ProtobufWriter, stream: OutputStream, flags: static set[ProtobufFlags] = {}
+  T: type ProtobufWriter,
+  stream: OutputStream,
+  flags: static set[ProtobufFlags] = {}
 ): T {.inline.} =
   T(stream: stream, flags: flags)
 
 func newDecodeBudget*(
-    limits: DecodeLimits
+  limits: DecodeLimits
 ): DecodeBudget {.raises: [ProtobufValueError].} =
   for limit in [limits.maxFields, limits.maxRepeatedElements]:
     if limit.isSome() and limit.get() < 0:
@@ -145,13 +141,13 @@ proc consume(limit: var Opt[int], name: string) {.raises: [ProtobufLimitError].}
 func hasSharedLimits*(budget: DecodeBudget): bool =
   budget != nil and (budget.fieldsLeft.isSome() or budget.elementsLeft.isSome())
 
-proc consumeField*(budget: DecodeBudget) {.raises: [ProtobufLimitError].} =
+proc consumeField*(budget: DecodeBudget) {.inline, raises: [ProtobufLimitError].} =
   if budget != nil:
     consume(budget.fieldsLeft, "maxFields")
 
 proc consumeRepeatedElement*(
-    budget: DecodeBudget, itemsLeft: var int
-) {.raises: [ProtobufLimitError].} =
+  budget: DecodeBudget, itemsLeft: var int
+) {.inline, raises: [ProtobufLimitError].} =
   ## Packed extensions call this before each element; -1 means no local limit.
   ## Unpacked elements are already charged by the message decoder.
   if itemsLeft == 0:
@@ -162,18 +158,19 @@ proc consumeRepeatedElement*(
     dec itemsLeft
 
 func init*(
-    T: type ProtobufReader,
-    stream: InputStream,
-    closeAfter: bool = true,
-    budget: DecodeBudget = nil,
+  T: type ProtobufReader,
+  stream: InputStream,
+  # key: Option[ProtobufKey] = none(ProtobufKey),
+  closeAfter: bool = true,
+  budget: DecodeBudget = nil
 ): T {.inline.} =
   T(stream: stream, closeAfter: closeAfter, budget: budget)
 
 func init*(
-    T: type ProtobufReader,
-    stream: InputStream,
-    limits: DecodeLimits,
-    closeAfter: bool = true,
+  T: type ProtobufReader,
+  stream: InputStream,
+  limits: DecodeLimits,
+  closeAfter: bool = true
 ): T {.inline, raises: [ProtobufValueError].} =
   T(stream: stream, closeAfter: closeAfter, budget: newDecodeBudget(limits))
 
@@ -195,7 +192,10 @@ func isSome*(opt: PBOption): bool {.inline.} =
 
 func get*(opt: PBOption): auto =
   ## Returns the value if set, otherwise returns the default value.
-  if opt.some: opt.value else: opt.defaultValue
+  if opt.some:
+    opt.value
+  else:
+    opt.defaultValue
 
 template mget*(opt: var PBOption): untyped =
   ## Returns a mutable reference to the value, marking it as set.
@@ -206,12 +206,18 @@ template mget*(opt: var PBOption): untyped =
 template valueOr*(opt: PBOption, def: untyped): untyped =
   ## Returns the value if set, otherwise returns the provided default.
   ## Unlike `get`, this allows you to specify a custom default at call site.
-  if opt.some: opt.value else: def
+  if opt.some:
+    opt.value
+  else:
+    def
 
 func pbSome*[T: PBOption](optType: typedesc[T], value: auto): T {.inline.} =
   ## Creates a PBOption with the given value marked as set.
   ## Use this to create optional values that are present.
-  T(some: true, value: value)
+  T(
+    some: true,
+    value: value
+  )
 
 template fixedDefault(T): untyped =
   when T is int64:
