@@ -52,6 +52,14 @@ type
     first {.fieldNumber: 1, pint.}: seq[int32]
     second {.fieldNumber: 2, pint.}: seq[int32]
 
+  IndependentMessages = object
+    first: Message
+    second: TwoFields
+    third: Repeated
+
+  IndependentMessageEnvelope {.proto3.} = object
+    value {.fieldNumber: 1, ext.}: IndependentMessages
+
   ChoiceKind = enum
     unset
     message
@@ -113,6 +121,7 @@ type
 Protobuf.extensionDefaults(Legacy, pint32, defaultSeq = true)
 Protobuf.extensionDefaults(Custom, pbytes)
 Protobuf.extensionDefaults(Number, pint32, defaultSeq = true)
+Protobuf.extensionDefaults(IndependentMessages, pbytes)
 
 var legacyCalls, customCalls: int
 
@@ -170,6 +179,30 @@ proc readFieldPackedInto(
   inc legacyCalls
   readFieldPackedIntoIt(stream, header, pint32):
     value.add Legacy(it)
+
+proc readFieldInto(
+    stream: InputStream,
+    value: var IndependentMessages,
+    header: FieldHeader,
+    ProtoType: type ProtobufExt,
+    budget: DecodeBudget,
+): bool =
+  var bytes: seq[byte]
+  if not stream.readFieldInto(bytes, header, pbytes, budget):
+    return false
+  let inner = memoryInput(bytes)
+  defer:
+    inner.close()
+  value.first = Protobuf.decode(
+    seq[byte](inner.readValue(pbytes)), Message, budget = budget
+  )
+  value.second = Protobuf.decode(
+    seq[byte](inner.readValue(pbytes)), TwoFields, budget = budget
+  )
+  value.third = Protobuf.decode(
+    seq[byte](inner.readValue(pbytes)), Repeated, budget = budget
+  )
+  true
 
 suite "Decode work limits":
   test "per-message counts duplicates and unknown fields":
@@ -430,4 +463,31 @@ suite "Decode work limits":
         "".hexToSeqByte,
         Message,
         limits = DecodeLimits(maxRepeatedElements: Opt.some(-1)),
+      )
+
+  test "extension decodes isolate local state across independent schemas":
+    let bytes = "0a0b0208010210020408030804".hexToSeqByte
+    let value = Protobuf.decode(bytes, IndependentMessageEnvelope)
+    check value.value.first.value == 1
+    check value.value.second.second == @[2'i32]
+    check value.value.third.values == @[3'i32, 4]
+    expect ProtobufLimitError:
+      discard Protobuf.decode(
+        "0a0b0208010006080108020803".hexToSeqByte, IndependentMessageEnvelope
+      )
+
+  test "independent extension decodes still share global counters":
+    let bytes = "0a0b0208010210020408030804".hexToSeqByte
+    discard Protobuf.decode(
+      bytes, IndependentMessageEnvelope,
+      limits = DecodeLimits(maxFields: Opt.some(5), maxRepeatedElements: Opt.some(3)),
+    )
+    expect ProtobufLimitError:
+      discard Protobuf.decode(
+        bytes, IndependentMessageEnvelope, limits = DecodeLimits(maxFields: Opt.some(4))
+      )
+    expect ProtobufLimitError:
+      discard Protobuf.decode(
+        bytes, IndependentMessageEnvelope,
+        limits = DecodeLimits(maxRepeatedElements: Opt.some(2)),
       )

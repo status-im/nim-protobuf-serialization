@@ -46,7 +46,9 @@ string, byte field, or packed payload may still require a large allocation.
 
 A reader owns its budget for its lifetime. To share an allowance across separate
 calls, pass the same `newDecodeBudget(limits)` result as `budget = budget` to
-`decode` or `ProtobufReader.init`.
+`decode` or `ProtobufReader.init`. Each `decode` or reader `readValue` call
+starts independent message-local accounting, including calls made inside an
+extension; only the shared field and repeated-element allowances carry over.
 
 ## Custom extensions
 

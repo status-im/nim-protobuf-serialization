@@ -372,8 +372,12 @@ proc readValue*[T: object](
       DecodeBudget()
     else:
       reader.budget
+  # Public reads decode independent messages, even inside an extension callback.
+  let callerState = budget.messageState
+  budget.messageState = nil
   try:
     reader.stream.readValueInternal(value, budget)
   finally:
+    budget.messageState = callerState
     if reader.closeAfter:
       reader.stream.close()
