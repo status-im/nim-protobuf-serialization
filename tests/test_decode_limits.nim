@@ -60,6 +60,15 @@ type
   IndependentMessageEnvelope {.proto3.} = object
     value {.fieldNumber: 1, ext.}: IndependentMessages
 
+  LowLevelMessages = object
+    first: Message
+    second: TwoFields
+    third: Repeated
+    fourth: Repeated
+
+  LowLevelMessageEnvelope {.proto3.} = object
+    value {.fieldNumber: 1, ext.}: LowLevelMessages
+
   ChoiceKind = enum
     unset
     message
@@ -122,6 +131,7 @@ Protobuf.extensionDefaults(Legacy, pint32, defaultSeq = true)
 Protobuf.extensionDefaults(Custom, pbytes)
 Protobuf.extensionDefaults(Number, pint32, defaultSeq = true)
 Protobuf.extensionDefaults(IndependentMessages, pbytes)
+Protobuf.extensionDefaults(LowLevelMessages, pbytes)
 
 var legacyCalls, customCalls: int
 
@@ -202,6 +212,24 @@ proc readFieldInto(
   value.third = Protobuf.decode(
     seq[byte](inner.readValue(pbytes)), Repeated, budget = budget
   )
+  true
+
+proc readFieldInto(
+    stream: InputStream,
+    value: var LowLevelMessages,
+    header: FieldHeader,
+    ProtoType: type ProtobufExt,
+    budget: DecodeBudget,
+): bool =
+  var bytes: seq[byte]
+  if not stream.readFieldInto(bytes, header, pbytes, budget):
+    return false
+  let inner = memoryInput(bytes)
+  defer:
+    inner.close()
+  for _, child in fieldPairs(value):
+    if not inner.readFieldInto(child, header, pbytes, budget):
+      return false
   true
 
 suite "Decode work limits":
@@ -490,4 +518,32 @@ suite "Decode work limits":
       discard Protobuf.decode(
         bytes, IndependentMessageEnvelope,
         limits = DecodeLimits(maxRepeatedElements: Opt.some(2)),
+      )
+
+  test "low-level extension reads isolate schemas and local allowances":
+    let bytes = "0a1002080102100204080308040408050806".hexToSeqByte
+    let value = Protobuf.decode(bytes, LowLevelMessageEnvelope)
+    check value.value.first.value == 1
+    check value.value.second.second == @[2'i32]
+    check value.value.third.values == @[3'i32, 4]
+    check value.value.fourth.values == @[5'i32, 6]
+    expect ProtobufLimitError:
+      discard Protobuf.decode(
+        "0a0c020801000608010802080300".hexToSeqByte, LowLevelMessageEnvelope
+      )
+
+  test "low-level extension reads retain shared counters":
+    let bytes = "0a1002080102100204080308040408050806".hexToSeqByte
+    discard Protobuf.decode(
+      bytes, LowLevelMessageEnvelope,
+      limits = DecodeLimits(maxFields: Opt.some(7), maxRepeatedElements: Opt.some(5)),
+    )
+    expect ProtobufLimitError:
+      discard Protobuf.decode(
+        bytes, LowLevelMessageEnvelope, limits = DecodeLimits(maxFields: Opt.some(6))
+      )
+    expect ProtobufLimitError:
+      discard Protobuf.decode(
+        bytes, LowLevelMessageEnvelope,
+        limits = DecodeLimits(maxRepeatedElements: Opt.some(4)),
       )

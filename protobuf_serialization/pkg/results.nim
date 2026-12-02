@@ -74,3 +74,22 @@ proc readFieldInto*(
       true
     else:
       false
+
+proc readFieldIntoWithState*(
+    stream: InputStream,
+    value: var Opt,
+    header: FieldHeader,
+    ProtoType: type ProtobufExt,
+    budget: DecodeBudget,
+): bool {.raises: [SerializationError, IOError].} =
+  validateOptType(typeof(value), ProtoType)
+  protoType(InnerProtoType, ProtoType.RootType, Protobuf.flatType(value), ProtoType.fieldName)
+  if value.isSome():
+    stream.readFieldIntoWithState(value.value(), header, InnerProtoType, budget)
+  else:
+    var val: typeof(value.get())
+    if stream.readFieldIntoWithState(val, header, InnerProtoType, budget):
+      value = Opt.ok(val)
+      true
+    else:
+      false

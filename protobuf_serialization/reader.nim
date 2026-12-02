@@ -67,7 +67,7 @@ proc readFieldInto*[T: not PBOption](
   else:
     false
 
-proc readFieldInto*[T: object and not PBOption](
+proc readFieldIntoWithState*[T: object and not PBOption](
     stream: InputStream,
     value: var T,
     header: FieldHeader,
@@ -98,6 +98,22 @@ proc readFieldInto*[T: object and not PBOption](
     true
   else:
     false
+
+proc readFieldInto*[T: object and not PBOption](
+    stream: InputStream,
+    value: var T,
+    header: FieldHeader,
+    ProtoType: type pbytes,
+    budget: DecodeBudget = nil,
+): bool {.raises: [SerializationError, IOError].} =
+  let callerState = if budget == nil: nil else: budget.messageState
+  if budget != nil:
+    budget.messageState = nil
+  try:
+    stream.readFieldIntoWithState(value, header, ProtoType, budget)
+  finally:
+    if budget != nil:
+      budget.messageState = callerState
 
 proc readFieldInto*[T: not object and (seq[byte] or not seq)](
     stream: InputStream,
@@ -138,6 +154,35 @@ proc readFieldInto*(
   else:
     var val: typeof(value.get())
     if stream.readFieldInto(val, header, ProtoType, budget):
+      init(value, move(val))
+      true
+    else:
+      false
+
+proc readFieldIntoWithState*[T](
+    stream: InputStream,
+    value: var T,
+    header: FieldHeader,
+    ProtoType: type,
+    budget: DecodeBudget,
+): bool {.raises: [SerializationError, IOError].} =
+  # Decoder-owned fields retain local state across merged wire occurrences.
+  mixin readFieldInto
+  stream.readFieldInto(value, header, ProtoType, budget)
+
+proc readFieldIntoWithState*(
+    stream: InputStream,
+    value: var PBOption,
+    header: FieldHeader,
+    ProtoType: type,
+    budget: DecodeBudget,
+): bool {.raises: [SerializationError, IOError].} =
+  mixin readFieldIntoWithState
+  if value.isSome():
+    stream.readFieldIntoWithState(value.mget(), header, ProtoType, budget)
+  else:
+    var val: typeof(value.get())
+    if stream.readFieldIntoWithState(val, header, ProtoType, budget):
       init(value, move(val))
       true
     else:
@@ -226,7 +271,7 @@ proc readRepeatedWithBudget[T](
 proc readValueInternal[T: object](
     stream: InputStream, value: var T, budget: DecodeBudget, silent: bool = false
 ) {.raises: [SerializationError, IOError].} =
-  mixin supportsPacked, readFieldInto
+  mixin supportsPacked, readFieldIntoWithState
 
   inc budget.decodeDepth
   defer:
@@ -304,11 +349,13 @@ proc readValueInternal[T: object](
               case fieldVal.field(kName)
               of kVal:
                 withChildState(i, true):
-                  stream.readFieldInto(fieldVal.field(fName), header, ProtoType, budget)
+                  stream.readFieldIntoWithState(
+                    fieldVal.field(fName), header, ProtoType, budget
+                  )
               else:
                 var val = default(fTyp)
                 withChildState(i, false):
-                  if stream.readFieldInto(val, header, ProtoType, budget):
+                  if stream.readFieldIntoWithState(val, header, ProtoType, budget):
                     setOneof(fieldVal, kName, kVal, fName, val)
                     messageState.children[i] = budget.messageState
                     true
@@ -334,10 +381,10 @@ proc readValueInternal[T: object](
               if fieldVal.isNil:
                 fieldVal = new typeof(fieldVal)
               withChildState(i, true):
-                stream.readFieldInto(fieldVal[], header, ProtoType, budget)
+                stream.readFieldIntoWithState(fieldVal[], header, ProtoType, budget)
             else:
               withChildState(i, true):
-                stream.readFieldInto(fieldVal, header, ProtoType, budget)
+                stream.readFieldIntoWithState(fieldVal, header, ProtoType, budget)
 
           when hasRequired:
             if not silent and knownField:
