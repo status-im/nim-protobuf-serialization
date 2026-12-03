@@ -158,8 +158,12 @@ template readFieldPackedIntoIt*(
     inner = memoryInput(bytes)
     headerElm = FieldHeader.init(header.number, wireKind(ProtoType))
     it {.inject.} = default(distinctBase(ProtoType))
+    packedBudget: DecodeBudget = budget
+    # Hoisted so the unlimited loop skips per-element accounting.
+    limited = packedBudget != nil or itemsLeft >= 0
   while inner.readable():
-    budget.consumeRepeatedElement(itemsLeft)
+    if limited:
+      packedBudget.consumeRepeatedElement(itemsLeft)
     let r = inner.readFieldInto(it, headerElm, ProtoType)
     doAssert r
     body
@@ -210,7 +214,7 @@ proc readRepeatedWithBudget[T](
   ProtoType: type,
   budget: DecodeBudget,
   itemsLeft: var int
-): bool {.raises: [SerializationError, IOError].} =
+): bool {.inline, raises: [SerializationError, IOError].} =
   mixin supportsPacked, readFieldInto, readFieldPackedInto
   when supportsPacked(T, ProtoType):
     if header.kind() == WireKind.LengthDelim:

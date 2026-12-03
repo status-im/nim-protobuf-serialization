@@ -33,8 +33,8 @@ type
 
   DecodeBudget* = ref object
     ## Mutable allowance shared by nested decoders. Reuse also shares exhaustion.
-    fieldsLeft: Opt[int]
-    elementsLeft: Opt[int]
+    fieldsLeft: int # -1 means unlimited
+    elementsLeft: int # -1 means unlimited
 
   ProtobufFlags* = enum
     VarIntLengthPrefix
@@ -128,18 +128,24 @@ func newDecodeBudget*(
     if limit.isSome() and limit.get() < 0:
       raise newException(ProtobufValueError, "Decode limits must be non-negative")
   if limits.maxFields.isSome() or limits.maxRepeatedElements.isSome():
-    DecodeBudget(fieldsLeft: limits.maxFields, elementsLeft: limits.maxRepeatedElements)
+    DecodeBudget(
+      fieldsLeft: limits.maxFields.get(-1),
+      elementsLeft: limits.maxRepeatedElements.get(-1),
+    )
   else:
     nil
 
-proc consume(limit: var Opt[int], name: string) {.raises: [ProtobufLimitError].} =
-  if limit.isSome():
-    if limit.get() == 0:
-      raise newException(ProtobufLimitError, name & " exceeded")
-    limit = Opt.some(limit.get() - 1)
+proc raiseLimitError(name: string) {.noinline, noreturn, raises: [ProtobufLimitError].} =
+  raise newException(ProtobufLimitError, name & " exceeded")
+
+template consume(limit: var int, name: static string) =
+  if limit >= 0:
+    if limit == 0:
+      raiseLimitError(name)
+    dec limit
 
 func hasSharedLimits*(budget: DecodeBudget): bool =
-  budget != nil and (budget.fieldsLeft.isSome() or budget.elementsLeft.isSome())
+  budget != nil and (budget.fieldsLeft >= 0 or budget.elementsLeft >= 0)
 
 proc consumeField*(budget: DecodeBudget) {.inline, raises: [ProtobufLimitError].} =
   if budget != nil:
@@ -151,7 +157,7 @@ proc consumeRepeatedElement*(
   ## Packed extensions call this before each element; -1 means no local limit.
   ## Unpacked elements are already charged by the message decoder.
   if itemsLeft == 0:
-    raise newException(ProtobufLimitError, "maxItems exceeded")
+    raiseLimitError("maxItems")
   if budget != nil:
     consume(budget.elementsLeft, "maxRepeatedElements")
   if itemsLeft > 0:
