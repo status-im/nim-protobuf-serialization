@@ -144,12 +144,12 @@ proc readFieldInto*(
     else:
       false
 
-template readFieldPackedIntoIt*(
+template readFieldPackedIntoImpl(
   stream: InputStream,
   header: FieldHeader,
   ProtoType: type SomePrimitive,
-  budget, itemsLeft: untyped,
-  body: untyped
+  checked: static bool,
+  budget, itemsLeft, body: untyped
 ): bool =
   # TODO make more efficient
   doAssert header.kind() == WireKind.LengthDelim
@@ -158,12 +158,9 @@ template readFieldPackedIntoIt*(
     inner = memoryInput(bytes)
     headerElm = FieldHeader.init(header.number, wireKind(ProtoType))
     it {.inject.} = default(distinctBase(ProtoType))
-    packedBudget: DecodeBudget = budget
-    # Hoisted so the unlimited loop skips per-element accounting.
-    limited = packedBudget != nil or itemsLeft >= 0
   while inner.readable():
-    if limited:
-      packedBudget.consumeRepeatedElement(itemsLeft)
+    when checked:
+      budget.consumeRepeatedElement(itemsLeft)
     let r = inner.readFieldInto(it, headerElm, ProtoType)
     doAssert r
     body
@@ -173,10 +170,18 @@ template readFieldPackedIntoIt*(
   stream: InputStream,
   header: FieldHeader,
   ProtoType: type SomePrimitive,
+  budget, itemsLeft: untyped,
   body: untyped
 ): bool =
-  var itemsLeft = -1
-  readFieldPackedIntoIt(stream, header, ProtoType, nil, itemsLeft, body)
+  readFieldPackedIntoImpl(stream, header, ProtoType, true, budget, itemsLeft, body)
+
+template readFieldPackedIntoIt*(
+  stream: InputStream,
+  header: FieldHeader,
+  ProtoType: type SomePrimitive,
+  body: untyped
+): bool =
+  readFieldPackedIntoImpl(stream, header, ProtoType, false, nil, nil, body)
 
 template readFieldPackedIntoIt*[T: not byte](
   stream: InputStream,
@@ -191,21 +196,24 @@ proc readFieldPackedInto*[T: not byte](
   stream: InputStream,
   value: var seq[T],
   header: FieldHeader,
-  ProtoType: type SomePrimitive,
-  budget: DecodeBudget,
-  itemsLeft: var int
+  ProtoType: type SomePrimitive
 ): bool {.raises: [SerializationError, IOError].} =
-  readFieldPackedIntoIt(stream, header, ProtoType, budget, itemsLeft):
+  readFieldPackedIntoIt(stream, header, ProtoType):
     value.add it
 
 proc readFieldPackedInto*[T: not byte](
   stream: InputStream,
   value: var seq[T],
   header: FieldHeader,
-  ProtoType: type SomePrimitive
+  ProtoType: type SomePrimitive,
+  budget: DecodeBudget,
+  itemsLeft: var int
 ): bool {.raises: [SerializationError, IOError].} =
-  var itemsLeft = -1
-  stream.readFieldPackedInto(value, header, ProtoType, nil, itemsLeft)
+  if budget == nil and itemsLeft < 0:
+    # Unlimited: use the loop without per-element accounting.
+    return stream.readFieldPackedInto(value, header, ProtoType)
+  readFieldPackedIntoIt(stream, header, ProtoType, budget, itemsLeft):
+    value.add it
 
 proc readRepeatedWithBudget[T](
   stream: InputStream,

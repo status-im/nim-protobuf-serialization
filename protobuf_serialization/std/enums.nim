@@ -84,14 +84,12 @@ proc readFieldPackedInto*(
   stream: InputStream,
   value: var seq[enum],
   header: FieldHeader,
-  ProtoType: type ProtobufExt,
-  budget: DecodeBudget,
-  itemsLeft: var int
+  ProtoType: type ProtobufExt
 ): bool {.raises: [SerializationError, IOError].} =
   type T = typeof(value[0])
   validateEnumType(T, ProtoType)
   var v = default(T)
-  readFieldPackedIntoIt(stream, header, pint32, budget, itemsLeft):
+  readFieldPackedIntoIt(stream, header, pint32):
     if checkedEnumAssign(v, it):
       value.add v
 
@@ -99,7 +97,16 @@ proc readFieldPackedInto*(
   stream: InputStream,
   value: var seq[enum],
   header: FieldHeader,
-  ProtoType: type ProtobufExt
+  ProtoType: type ProtobufExt,
+  budget: DecodeBudget,
+  itemsLeft: var int
 ): bool {.raises: [SerializationError, IOError].} =
-  var itemsLeft = -1
-  stream.readFieldPackedInto(value, header, ProtoType, nil, itemsLeft)
+  if budget == nil and itemsLeft < 0:
+    # Unlimited: use the loop without per-element accounting.
+    return stream.readFieldPackedInto(value, header, ProtoType)
+  type T = typeof(value[0])
+  validateEnumType(T, ProtoType)
+  var v = default(T)
+  readFieldPackedIntoIt(stream, header, pint32, budget, itemsLeft):
+    if checkedEnumAssign(v, it):
+      value.add v
