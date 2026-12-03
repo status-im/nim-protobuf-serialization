@@ -12,6 +12,7 @@ skipDirs      = @["tests"]
 requires "nim >= 2.2.6",
          "faststreams >= 0.6.0",
          "npeg >= 1.3.0",
+         "results >= 0.5.0",
          "serialization >= 0.5.4",
          "stew >= 0.6.4",
          "unittest2 >= 0.3.0"
@@ -52,7 +53,13 @@ task test, "Run all tests":
     if path.split(".")[^1] != "nim":
       continue
 
-    if gorgeEx(nimc & " c " & path).exitCode != 0:
+    let compiled = gorgeEx(nimc & " c " & quoteShell(path))
+    let expectedError = case path.splitFile().name
+      of "test_negative_max_items": "maxItems must be non-negative"
+      of "test_negative_max_decode_fields": "maxDecodeFields must be non-negative"
+      else: ""
+    if compiled.exitCode != 0 and
+        (expectedError.len == 0 or expectedError in compiled.output):
       echo "  \x1B[0;92m[OK]\x1B[0;37m ", path.split(DirSep)[^1]
     else:
       echo "  \x1B[0;31m[FAILED]\x1B[0;37m ", path.split(DirSep)[^1]

@@ -5,6 +5,7 @@
 # Tutorials
 
 - [Annotating Objects](./tutorials/annotating-objects.md)
+- [Limiting Decoding Work](./tutorials/decode-limits.md)
 - [Repeated & Packed Fields](./tutorials/repeated-packed.md)
 - [Oneof Fields](./tutorials/oneof.md)
 - [Optional Fields](./tutorials/optional-fields.md)

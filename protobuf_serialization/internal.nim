@@ -226,6 +226,9 @@ func verifySerializable*[T](ty: typedesc[T]) {.compileTime.} =
       else:
         verifySerializable(elementType(FlatType))
   elif FlatType is object:
+    when T.hasCustomPragmaFixed(maxDecodeFields):
+      when T.getCustomPragmaFixed(maxDecodeFields) < 0:
+        {.fatal: $T & ": maxDecodeFields must be non-negative".}
     var
       inst: T
       fieldNumberSet = initHashSet[int]()
@@ -246,6 +249,12 @@ func verifySerializable*[T](ty: typedesc[T]) {.compileTime.} =
       template fieldValTyp(): untyped =
         typeof(fieldVal)
 
+      when T.hasCustomPragmaFixed(fieldName, maxItems):
+        when fieldValTyp isnot seq or fieldValTyp is seq[byte]:
+          fieldError T, fieldName, "maxItems requires a repeated field (not bytes)"
+        when T.getCustomPragmaFixed(fieldName, maxItems) < 0:
+          fieldError T, fieldName, "maxItems must be non-negative"
+
       when T.isOneof(fieldName):
         when T.hasCustomPragmaFixed(fieldName, required):
           fieldError T, fieldName, "Oneof can't be {.required.}"
@@ -264,6 +273,8 @@ func verifySerializable*[T](ty: typedesc[T]) {.compileTime.} =
         enumOneofFields(fieldValTyp, kName, kVal, fName, fTyp):
           when kVal == default(typeof(kVal)):
             fieldError fieldValTyp, fName, "Oneof branch of default value (unset) must not contain any field"
+          when fieldValTyp.hasCustomPragmaFixed(fName, maxItems):
+            fieldError fieldValTyp, fName, "maxItems requires a repeated field"
           protoType(ProtoType {.used.}, fieldValTyp, fTyp, fName)
           const fieldNum = fieldValTyp.fieldNumberOf(fName)
           when not validFieldNumber(fieldNum, strict = true):

@@ -53,7 +53,8 @@ proc readFieldInto*(
     stream: InputStream,
     value: var enum,
     header: FieldHeader,
-    ProtoType: type ProtobufExt
+    ProtoType: type ProtobufExt,
+    budget: DecodeBudget = nil
 ): bool {.raises: [SerializationError, IOError].} =
   validateEnumType(typeof(value), ProtoType)
   if header.kind() == wireKind(pint32):
@@ -89,5 +90,23 @@ proc readFieldPackedInto*(
   validateEnumType(T, ProtoType)
   var v = default(T)
   readFieldPackedIntoIt(stream, header, pint32):
+    if checkedEnumAssign(v, it):
+      value.add v
+
+proc readFieldPackedInto*(
+  stream: InputStream,
+  value: var seq[enum],
+  header: FieldHeader,
+  ProtoType: type ProtobufExt,
+  budget: DecodeBudget,
+  itemsLeft: var int
+): bool {.raises: [SerializationError, IOError].} =
+  if budget == nil and itemsLeft < 0:
+    # Unlimited: use the loop without per-element accounting.
+    return stream.readFieldPackedInto(value, header, ProtoType)
+  type T = typeof(value[0])
+  validateEnumType(T, ProtoType)
+  var v = default(T)
+  readFieldPackedIntoIt(stream, header, pint32, budget, itemsLeft):
     if checkedEnumAssign(v, it):
       value.add v

@@ -60,15 +60,16 @@ proc readFieldInto*(
     stream: InputStream,
     value: var Opt,
     header: FieldHeader,
-    ProtoType: type ProtobufExt
+    ProtoType: type ProtobufExt,
+    budget: DecodeBudget = nil
 ): bool {.raises: [SerializationError, IOError].} =
   validateOptType(typeof(value), ProtoType)
   protoType(InnerProtoType, ProtoType.RootType, Protobuf.flatType(value), ProtoType.fieldName)
   if value.isSome():
-    stream.readFieldInto(value.value(), header, InnerProtoType)
+    stream.readFieldInto(value.value(), header, InnerProtoType, budget)
   else:
     var val: typeof(value.get())
-    if stream.readFieldInto(val, header, InnerProtoType):
+    if stream.readFieldInto(val, header, InnerProtoType, budget):
       value = Opt.ok(val)
       true
     else:

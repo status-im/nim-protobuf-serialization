@@ -4,6 +4,7 @@
 
 import
   faststreams,
+  results,
   serialization/errors
 
 export faststreams, errors
@@ -22,6 +23,19 @@ type
   ProtobufGroupError* = object of ProtobufValueError
     ## Error raised when a group (deprecated protobuf feature) is encountered.
 
+  ProtobufLimitError* = object of ProtobufReadError
+    ## A decoding work limit was exhausted or an extension cannot honor it.
+
+  DecodeLimits* = object
+    ## Absent limits are unlimited; zero permits no work of that kind.
+    maxFields*: Opt[int]
+    maxRepeatedElements*: Opt[int]
+
+  DecodeBudget* = ref object
+    ## Mutable allowance shared by nested decoders. Reuse also shares exhaustion.
+    fieldsLeft: int # -1 means unlimited
+    elementsLeft: int # -1 means unlimited
+
   ProtobufFlags* = enum
     VarIntLengthPrefix
     ## Flags that control protobuf encoding behavior.
@@ -35,6 +49,7 @@ type
     ## Reader for decoding protobuf format to Nim objects.
     stream*: InputStream
     closeAfter*: bool
+    budget*: DecodeBudget
 
   PBOption*[defaultValue: static[auto]] = object
     ## Optional value type for protobuf fields. Allows distinguishing between
@@ -57,6 +72,12 @@ template proto3*() {.pragma.}
   ## Proto3 has implicit default values and no required keyword.
 
 template proto*(edition = 2023) {.pragma.}
+
+template maxDecodeFields*(limit: int) {.pragma.}
+  ## Maximum wire fields per message, including unknown and duplicate fields.
+
+template maxItems*(limit: int) {.pragma.}
+  ## Maximum repeated elements per message occurrence, including existing entries.
 
 # Message and Field annotations
 template implicit*() {.pragma.}
@@ -100,13 +121,64 @@ func init*(
 ): T {.inline.} =
   T(stream: stream, flags: flags)
 
+func newDecodeBudget*(
+  limits: DecodeLimits
+): DecodeBudget {.raises: [ProtobufValueError].} =
+  for limit in [limits.maxFields, limits.maxRepeatedElements]:
+    if limit.isSome() and limit.get() < 0:
+      raise newException(ProtobufValueError, "Decode limits must be non-negative")
+  if limits.maxFields.isSome() or limits.maxRepeatedElements.isSome():
+    DecodeBudget(
+      fieldsLeft: limits.maxFields.get(-1),
+      elementsLeft: limits.maxRepeatedElements.get(-1),
+    )
+  else:
+    nil
+
+proc raiseLimitError(name: string) {.noinline, noreturn, raises: [ProtobufLimitError].} =
+  raise newException(ProtobufLimitError, name & " exceeded")
+
+template consume(limit: var int, name: static string) =
+  if limit >= 0:
+    if limit == 0:
+      raiseLimitError(name)
+    dec limit
+
+func hasSharedLimits*(budget: DecodeBudget): bool =
+  budget != nil and (budget.fieldsLeft >= 0 or budget.elementsLeft >= 0)
+
+proc consumeField*(budget: DecodeBudget) {.inline, raises: [ProtobufLimitError].} =
+  if budget != nil:
+    consume(budget.fieldsLeft, "maxFields")
+
+proc consumeRepeatedElement*(
+  budget: DecodeBudget, itemsLeft: var int
+) {.inline, raises: [ProtobufLimitError].} =
+  ## Packed extensions call this before each element; -1 means no local limit.
+  ## Unpacked elements are already charged by the message decoder.
+  if itemsLeft == 0:
+    raiseLimitError("maxItems")
+  if budget != nil:
+    consume(budget.elementsLeft, "maxRepeatedElements")
+  if itemsLeft > 0:
+    dec itemsLeft
+
 func init*(
   T: type ProtobufReader,
   stream: InputStream,
   # key: Option[ProtobufKey] = none(ProtobufKey),
-  closeAfter: bool = true
+  closeAfter: bool = true,
+  budget: DecodeBudget = nil
 ): T {.inline.} =
-  T(stream: stream, closeAfter: closeAfter)
+  T(stream: stream, closeAfter: closeAfter, budget: budget)
+
+func init*(
+  T: type ProtobufReader,
+  stream: InputStream,
+  limits: DecodeLimits,
+  closeAfter: bool = true
+): T {.inline, raises: [ProtobufValueError].} =
+  T(stream: stream, closeAfter: closeAfter, budget: newDecodeBudget(limits))
 
 #This was originally called buffer, and retuned just the output.
 #That said, getting the output purges the stream, and doesn't close it.
