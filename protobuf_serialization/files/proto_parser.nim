@@ -38,7 +38,9 @@ proc `==`(t: Token, c: char): bool =
 
 proc tokenize(filename, text: string): seq[Token] =
   let lexer = peg(tokens, res: seq[Token]):
-    space      <- +Space
+    alpha      <- {'A'..'Z', 'a'..'z'}
+    digit      <- {'0'..'9'}
+    space      <- +{'\9'..'\13', ' '}
     comment    <- "//" * *(1 - '\n')
     comment2   <- "/*" * @"*/"
 
@@ -59,7 +61,7 @@ proc tokenize(filename, text: string): seq[Token] =
     # according to the official syntax, this is correct.
     # but in reality, leading underscores are accepted
     #ident     <- Alpha * *(Alpha | '_' | Digit)
-    ident      <- (Alpha | '_') * *(Alpha | '_' | Digit)
+    ident      <- (alpha | '_') * *(alpha | '_' | digit)
     fullIdent  <- ?'.' * ident * *('.' * ident):
       res.add Token(typ: Ident, text: $0, filePos: @0)
 
@@ -68,7 +70,7 @@ proc tokenize(filename, text: string): seq[Token] =
     floatLit   <- ((decimals * '.' * ?decimals * ?exponent) | (decimals * exponent) | ('.' * decimals * ?exponent)):
       # TODO: find a way to add "inf" and "nan", currently if a Field name starts with nan or inf, it will fail to parse
       res.add Token(typ: Float, text: $0, filePos: @0)
-    int        <- ?('-' | '+') * +(Digit):
+    int        <- ?('-' | '+') * +(digit):
       res.add Token(typ: Integer, text: $0, filePos: @0)
     tokens     <- *(comment | comment2 | space | string | sym | floatLit | int | fullIdent)
 
